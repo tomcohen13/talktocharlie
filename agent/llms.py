@@ -4,7 +4,7 @@ Initialize LLMs used by the mediator
 import os
 from typing import List, Optional
 from langchain.chat_models import BaseChatModel
-from langchain_anthropic import ChatAnthropic
+from langchain_openrouter import ChatOpenRouter
 from langchain_core.messages import AnyMessage
 
 from dotenv import load_dotenv
@@ -13,23 +13,21 @@ from pydantic import BaseModel
 load_dotenv()
 
 
-summarization_llm = ChatAnthropic( 
+summarization_llm = ChatOpenRouter( 
     model=os.getenv("SUMMARIZATION_LLM", os.getenv("DEFAULT_LLM")), # haiku
     temperature=0.0,
     max_tokens=2048,
     max_retries=2,
-    timeout=10.0,
+    timeout=10_000,  # milliseconds
 )
 
-primary_llm = ChatAnthropic( # type: ignore
+primary_llm = ChatOpenRouter( # type: ignore
     model=os.getenv("DEFAULT_LLM"),
     temperature=0.3,
     max_tokens=1000,
     max_retries=3,
-    timeout=10.0,
-    model_kwargs={
-        "extra_headers": {"anthropic-beta": "prompt-caching-2024-07-31"}
-    }
+    timeout=10_000,  # milliseconds
+    # api_key is already set to OPENROUTER_API_KEY by default.
 )
 
 

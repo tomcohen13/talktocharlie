@@ -42,7 +42,7 @@ def create_human_message_from_raw(raw_message: dict) -> HumanMessage:
 
 def create_raw_message(content: str, type: str, sender_id, timestamp = None) -> Dict[str, Any]:
     return {
-        "id": f"{int(datetime.now().timestamp())}-{sender_id}",
+        "id": f"{int(datetime.now().timestamp() * 1000)}-{sender_id}",
         "content": content,
         "type": type,
         "senderId": sender_id,
@@ -125,7 +125,7 @@ def check_required_env_vars() -> None:
         "REDIS_PORT",
         "REDIS_USERNAME",
         "REDIS_PASSWORD",
-        "ANTHROPIC_API_KEY",
+        "OPENROUTER_API_KEY",
         "DEFAULT_LLM",
     ]
     
