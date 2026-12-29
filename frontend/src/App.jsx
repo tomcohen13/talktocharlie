@@ -60,6 +60,28 @@ function formatTime(ts) {
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 }
 
+// Remember who you are in each session, so a refresh doesn't create a new participant
+const storageKey = sessionId => `charlie_participant:${sessionId}`
+
+function loadParticipant(sessionId) {
+  try {
+    return JSON.parse(localStorage.getItem(storageKey(sessionId)))
+  } catch {
+    return null
+  }
+}
+
+// Members are people whose most recent activity isn't leaving
+function getMembers(messages) {
+  const members = new Map()
+  for (const msg of messages) {
+    if (msg.type === 'mediator') continue
+    if (msg.type === 'leave') members.delete(msg.senderId)
+    else members.set(msg.senderId, msg.senderName ?? msg.senderId)
+  }
+  return [...members].map(([id, name]) => ({ id, name }))
+}
+
 export default function App() {
   const [sessionId, setSessionId] = useState(null)
   const [sessionCode, setSessionCode] = useState('')
@@ -67,8 +89,10 @@ export default function App() {
   const [validating, setValidating] = useState(false)
   const [messages, setMessages] = useState([])
   const [input, setInput] = useState('')
-  const [participantId, setParticipantId] = useState('')
-  const [nameSet, setNameSet] = useState(false)
+  const [nickname, setNickname] = useState('')
+  const [participantId, setParticipantId] = useState(null) // assigned by the backend on join
+  const [joining, setJoining] = useState(false)
+  const [joinError, setJoinError] = useState('')
   const [sending, setSending] = useState(false)
   const bottomRef = useRef(null)
   const scrollRef = useRef(null)
@@ -104,7 +128,7 @@ export default function App() {
   }, [sessionId])
 
   useEffect(() => {
-    if (!nameSet || !sessionId) return
+    if (!participantId || !sessionId) return
     const handleLeave = () => {
       const blob = new Blob(
         [JSON.stringify({ participant_id: participantId, session_id: sessionId })],
@@ -114,27 +138,41 @@ export default function App() {
     }
     window.addEventListener('beforeunload', handleLeave)
     return () => window.removeEventListener('beforeunload', handleLeave)
-  }, [nameSet, sessionId, participantId])
+  }, [sessionId, participantId])
 
   useEffect(() => {
     if (scrollRef.current) smoothScroll(scrollRef.current)
   }, [messages])
 
-  async function saveName(e) {
-    e.preventDefault()
-    const name = participantId.trim()
-    if (!name) return
-    localStorage.setItem('charlie_participant_id', name)
-    setParticipantId(name)
-    setNameSet(true)
+  function enterSession(code) {
+    setSessionId(code)
+    const saved = loadParticipant(code)
+    if (saved) {
+      setNickname(saved.name)
+      join(code, saved.name, saved.id)
+    }
+  }
+
+  async function join(session, name, savedId = null) {
+    setJoining(true)
+    setJoinError('')
     try {
-      await fetch(`${API_URL}/chat/join`, {
+      const res = await fetch(`${API_URL}/chat/join`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ participant_id: name, session_id: sessionId }),
+        body: JSON.stringify({ name, participant_id: savedId, session_id: session }),
       })
+      if (res.status === 409) { setJoinError('That nickname is taken, try another one'); return }
+      if (res.status === 422) { setJoinError('Nicknames need 2 to 50 characters'); return }
+      if (!res.ok) throw new Error(`Join failed with status ${res.status}`)
+      const me = await res.json()
+      localStorage.setItem(storageKey(session), JSON.stringify({ id: me.participant_id, name: me.name }))
+      setParticipantId(me.participant_id)
     } catch (err) {
-      console.error('Failed to send join event', err)
+      console.error('Failed to join', err)
+      setJoinError("Couldn't join, please try again")
+    } finally {
+      setJoining(false)
     }
   }
 
@@ -145,13 +183,21 @@ export default function App() {
     setSending(true)
     setInput('')
     try {
-      await fetch(`${API_URL}/chat/message`, {
+      const res = await fetch(`${API_URL}/chat/message`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ participant_id: participantId, content, session_id: sessionId }),
       })
+      if (res.status === 404) {
+        // the backend doesn't know this ID, so go back to the nickname screen
+        localStorage.removeItem(storageKey(sessionId))
+        setParticipantId(null)
+        setJoinError('Please join again')
+      }
+      if (!res.ok) throw new Error(`Sending failed with status ${res.status}`)
     } catch (err) {
       console.error('Failed to send message', err)
+      setInput(content) // keep the text so it can be sent again
     } finally {
       setSending(false)
     }
@@ -171,7 +217,7 @@ export default function App() {
             setSessionError(false)
             try {
               const res = await fetch(`${API_URL}/session/${encodeURIComponent(code)}`)
-              if (res.ok) { setSessionId(code) }
+              if (res.ok) { enterSession(code) }
               else { setSessionError(true) }
             } catch { setSessionError(true) }
             finally { setValidating(false) }
@@ -193,7 +239,7 @@ export default function App() {
             <span className={`text-sm ${theme.subtext}`}>or</span>
             <div className={`flex-1 h-px ${theme.headerBorder}`} />
           </div>
-          <button onClick={() => setSessionId('global')} className={`rounded-xl px-4 py-3 font-medium transition-colors cursor-pointer ${isDay ? 'bg-white/40 hover:bg-white/60 text-[#1a1a18]' : 'bg-white/10 hover:bg-white/15 text-[#d4d4d0]'}`}>
+          <button onClick={() => enterSession('global')} className={`rounded-xl px-4 py-3 font-medium transition-colors cursor-pointer ${isDay ? 'bg-white/40 hover:bg-white/60 text-[#1a1a18]' : 'bg-white/10 hover:bg-white/15 text-[#d4d4d0]'}`}>
             Join global session
           </button>
         </div>
@@ -201,22 +247,24 @@ export default function App() {
     )
   }
 
-  if (!nameSet) {
+  if (!participantId) {
     return (
       <div className={`flex items-center justify-center min-h-screen relative ${theme.page}`}>
         <SkyBackground isDay={isDay} />
-        <form onSubmit={saveName} className={`relative z-10 flex flex-col gap-4 w-80 p-8 rounded-2xl`}>
+        <form onSubmit={e => { e.preventDefault(); join(sessionId, nickname.trim()) }} className={`relative z-10 flex flex-col gap-4 w-80 p-8 rounded-2xl`}>
           <h1 className={`text-3xl font-semibold text-center ${theme.headerName}`}>talk to charlie</h1>
           <p className={`text-base text-center ${theme.subtext}`}>Joining <strong>#{sessionId}</strong></p>
           <input
             autoFocus
             className={`rounded-xl px-4 py-3 outline-none border ${theme.input} ${theme.inputBorder}`}
             placeholder="Pick a nickname"
-            value={participantId}
-            onChange={e => setParticipantId(e.target.value)}
+            value={nickname}
+            maxLength={50}
+            onChange={e => setNickname(e.target.value)}
           />
-          <button type="submit" className={`rounded-xl px-4 py-3 font-medium transition-colors ${theme.sendBtn}`}>
-            Join
+          {joinError && <p className="text-sm text-center text-red-400">{joinError}</p>}
+          <button type="submit" disabled={!nickname.trim() || joining} className={`rounded-xl px-4 py-3 font-medium transition-colors ${theme.sendBtn}`}>
+            {joining ? 'Joining…' : 'Join'}
           </button>
         </form>
       </div>
@@ -234,15 +282,12 @@ export default function App() {
     {/* Left gutter — members list */}
     <div className="hidden lg:flex flex-col items-end pt-8 pr-6 gap-0.5">
       <p className="text-xs font-semibold uppercase tracking-widest mb-3 text-white/80" style={{ fontFamily: "'DM Sans', sans-serif" }}>Members</p>
-      {(() => {
-        const joined = new Set(messages.filter(m => m.type === 'join').map(m => m.senderId))
-        const left   = new Set(messages.filter(m => m.type === 'leave').map(m => m.senderId))
-        const active = [...joined].filter(id => !left.has(id))
-        const hasCharlie = messages.some(m => m.senderId === '__mediator__')
-        return hasCharlie ? ['__mediator__', ...active] : active
-      })().map(id => (
+      {messages.some(m => m.type === 'mediator') && (
+        <div className="px-3 py-1.5 text-base font-medium text-white/80">charlie 🤠</div>
+      )}
+      {getMembers(messages).map(({ id, name }) => (
         <div key={id} className="px-3 py-1.5 text-base font-medium text-white/80">
-          {id === '__mediator__' ? 'charlie 🤠' : id}
+          {name}
           {id === participantId && <span className="text-white/40 text-sm ml-1">(you)</span>}
         </div>
       ))}
@@ -268,13 +313,13 @@ export default function App() {
               </div>
             )
           }
-          const isCharlie = msg.type === 'mediator' || msg.senderId === '__mediator__'
+          const isCharlie = msg.type === 'mediator'
           const isMe = msg.senderId === participantId
           return (
             <div key={msg.id} className={`flex flex-col gap-1 ${isMe ? 'items-end' : 'items-start'}`}>
               {!isMe && (
                 <span className={`text-sm font-medium ${isCharlie ? theme.charlieName : theme.otherName}`}>
-                  {isCharlie ? 'charlie' : msg.senderId}
+                  {isCharlie ? 'charlie' : msg.senderName ?? msg.senderId}
                 </span>
               )}
               <div className={`px-4 py-2.5 rounded-2xl max-w-sm text-base leading-relaxed ${
