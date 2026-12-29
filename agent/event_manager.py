@@ -268,6 +268,7 @@ class EventManager:
             content=content,
             type="mediator",
             sender_id=self.mediator.name,
+            sender_name="charlie",
         )
         # TODO: path-generating function instead of hard-wire
         db.reference(f"{self.study_id}/states/{session_id}/chat/messages/{new_message['id']}").set(new_message)

@@ -6,7 +6,7 @@ import sys
 import uvicorn
 import redis.asyncio as redis
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Request, Response, status
+from fastapi import FastAPI, HTTPException, Request, Response, status
 from fastapi.middleware import Middleware
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
@@ -187,20 +187,37 @@ async def _process_and_maybe_intervene(content: str, session_id: str):
         logger.error(f"Mediator error: {e}", exc_info=True)
 
 
+def _get_participant_or_404(session_id: str, participant_id: str) -> dict:
+    from agent.participants import get_participant
+
+    participant = get_participant(os.getenv("STUDY_ID"), session_id, participant_id)
+    if participant is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Participant has not joined this session")
+    return participant
+
+
 @app.post("/chat/join", status_code=status.HTTP_201_CREATED)
 async def user_joined(join_request: ChatJoinRequest):
     from firebase_admin import db
-    from agent.participants import enroll_participant
+    from agent.participants import NicknameTaken, enroll_participant
     from agent.utils import create_raw_message
 
     session = join_request.session_id or GLOBAL_SESSION_ID
-    participant = enroll_participant(
-        study_id=os.getenv("STUDY_ID"),
-        session_id=session,
-        name=join_request.name,
-        participant_id=join_request.participant_id,
+    try:
+        participant = enroll_participant(
+            study_id=os.getenv("STUDY_ID"),
+            session_id=session,
+            name=join_request.name,
+            participant_id=join_request.participant_id,
+        )
+    except NicknameTaken:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="That nickname is taken")
+    raw = create_raw_message(
+        content=participant["name"],
+        type="join",
+        sender_id=participant["id"],
+        sender_name=participant["name"],
     )
-    raw = create_raw_message(content=participant["name"], type="join", sender_id=participant["id"])
     db.reference(f"{os.getenv('STUDY_ID')}/states/{session}/chat/messages/{raw['id']}").set(raw)
     return {"status": "ok", "participant_id": participant["id"], "name": participant["name"]}
 
@@ -212,10 +229,15 @@ async def user_left(request: Request):
     from agent.utils import create_raw_message
 
     data = json.loads(await request.body())
-    participant_id = data.get("participant_id", "")
     session = data.get("session_id") or GLOBAL_SESSION_ID
-    raw = create_raw_message(content=participant_id, type="leave", sender_id=participant_id)
-    logger.info(f"Leave event: participant={participant_id!r}, session={session!r}, stored type={raw['type']!r}")
+    participant = _get_participant_or_404(session, data.get("participant_id", ""))
+    raw = create_raw_message(
+        content=participant["name"],
+        type="leave",
+        sender_id=participant["id"],
+        sender_name=participant["name"],
+    )
+    logger.info(f"Leave event: participant={participant['id']!r}, session={session!r}, stored type={raw['type']!r}")
     db.reference(f"{os.getenv('STUDY_ID')}/states/{session}/chat/messages/{raw['id']}").set(raw)
     return {"status": "ok"}
 
@@ -226,7 +248,13 @@ async def send_chat_message(msg: ChatMessageRequest):
     from agent.utils import create_raw_message
 
     session = msg.session_id or GLOBAL_SESSION_ID
-    raw = create_raw_message(content=msg.content, type="user", sender_id=msg.participant_id)
+    participant = _get_participant_or_404(session, msg.participant_id)
+    raw = create_raw_message(
+        content=msg.content,
+        type="user",
+        sender_id=participant["id"],
+        sender_name=participant["name"],
+    )
     db.reference(f"{os.getenv('STUDY_ID')}/states/{session}/chat/messages/{raw['id']}").set(raw)
 
     task = asyncio.create_task(_process_and_maybe_intervene(msg.content, session))

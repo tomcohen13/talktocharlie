@@ -51,12 +51,13 @@ def generate_message_id() -> str:
     return f"msg-{int(datetime.now().timestamp() * 1000)}-{uuid.uuid4().hex[:4]}"
 
 
-def create_raw_message(content: str, type: str, sender_id, timestamp = None) -> Dict[str, Any]:
+def create_raw_message(content: str, type: str, sender_id: str, sender_name: str, timestamp = None) -> Dict[str, Any]:
     return {
         "id": generate_message_id(),
         "content": content,
         "type": type,
         "senderId": sender_id,
+        "senderName": sender_name,
         "ts": int(datetime.now(timezone.utc).timestamp()) if timestamp is None else timestamp,
     }
 

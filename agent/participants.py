@@ -1,6 +1,7 @@
 """Enroll participants in a session, each with an ID that is separate from their nickname."""
 
 import re
+import unicodedata
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
@@ -8,10 +9,22 @@ from typing import Any, Dict, Optional
 from firebase_admin import db
 
 PARTICIPANT_ID_PATTERN = re.compile(r"user-[0-9a-f]{8}")
+RESERVED_NICKNAMES = {"charlie"}
 
 
-class ParticipantIdTaken(Exception):
-    """Raised when a newly generated ID already exists in the session."""
+class NicknameTaken(Exception):
+    """Raised when a nickname is reserved or already used in the session."""
+
+
+def normalize_nickname(name: str) -> str:
+    """
+    Reduce a nickname to the form used to compare it with others.
+
+    Ignores case, spaces and symbols, so 'Charlie', '@charlie' and '[CHARLIE]' all match.
+    Nicknames made only of symbols or emoji are compared as they are.
+    """
+    folded = unicodedata.normalize("NFKC", name).casefold()
+    return "".join(ch for ch in folded if ch.isalnum()) or folded
 
 
 def generate_participant_id() -> str:
@@ -41,27 +54,29 @@ def enroll_participant(
     Return the participant's record, creating one if needed.
 
     A participant who comes back with a valid ID for this session keeps their record.
-    Anyone else is enrolled under a new ID.
+    Anyone else is enrolled under a new ID, or gets NicknameTaken if the nickname isn't available.
     """
     if participant_id:
         existing = get_participant(study_id, session_id, participant_id)
         if existing:
             return existing
 
-    while True:
-        record = {
-            "id": generate_participant_id(),
-            "name": name,
-            "joinedAt": int(datetime.now(timezone.utc).timestamp()),
-        }
+    nickname = normalize_nickname(name)
+    if nickname in RESERVED_NICKNAMES:
+        raise NicknameTaken()
 
-        def claim(current):
-            if current is not None:
-                raise ParticipantIdTaken()
-            return record
+    record = {"name": name, "joinedAt": int(datetime.now(timezone.utc).timestamp())}
 
-        try:
-            _participant_ref(study_id, session_id, record["id"]).transaction(claim)
-            return record
-        except ParticipantIdTaken:
-            continue
+    # Runs again if someone else joins at the same time, so both checks always see the latest list
+    def add_participant(current):
+        enrolled = current or {}
+        if any(normalize_nickname(p["name"]) == nickname for p in enrolled.values()):
+            raise NicknameTaken()
+
+        record["id"] = generate_participant_id()
+        while record["id"] in enrolled:
+            record["id"] = generate_participant_id()
+        return {**enrolled, record["id"]: record}
+
+    db.reference(f"{study_id}/states/{session_id}/participants").transaction(add_participant)
+    return record
