@@ -10,7 +10,8 @@ from fastapi import FastAPI, Request, Response, status
 from fastapi.middleware import Middleware
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel as PydanticBaseModel
+from pydantic import BaseModel as PydanticBaseModel, StringConstraints
+from typing import Annotated
 from langgraph.checkpoint.redis import AsyncRedisSaver
 from markdown_it import MarkdownIt
 from starlette.middleware.sessions import SessionMiddleware
@@ -54,7 +55,8 @@ class ChatMessageRequest(PydanticBaseModel):
     session_id: str | None = None
 
 class ChatJoinRequest(PydanticBaseModel):
-    participant_id: str
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=50)]
+    participant_id: str | None = None  # ID from earlier visit, if the browser saved one
     session_id: str | None = None
 
 class ChatLeaveRequest(PydanticBaseModel):
@@ -186,14 +188,21 @@ async def _process_and_maybe_intervene(content: str, session_id: str):
 
 
 @app.post("/chat/join", status_code=status.HTTP_201_CREATED)
-async def user_joined(msg: ChatJoinRequest):
+async def user_joined(join_request: ChatJoinRequest):
     from firebase_admin import db
+    from agent.participants import enroll_participant
     from agent.utils import create_raw_message
 
-    session = msg.session_id or GLOBAL_SESSION_ID
-    raw = create_raw_message(content=msg.participant_id, type="join", sender_id=msg.participant_id)
+    session = join_request.session_id or GLOBAL_SESSION_ID
+    participant = enroll_participant(
+        study_id=os.getenv("STUDY_ID"),
+        session_id=session,
+        name=join_request.name,
+        participant_id=join_request.participant_id,
+    )
+    raw = create_raw_message(content=participant["name"], type="join", sender_id=participant["id"])
     db.reference(f"{os.getenv('STUDY_ID')}/states/{session}/chat/messages/{raw['id']}").set(raw)
-    return {"status": "ok"}
+    return {"status": "ok", "participant_id": participant["id"], "name": participant["name"]}
 
 
 @app.post("/chat/leave", status_code=status.HTTP_200_OK)

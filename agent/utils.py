@@ -3,6 +3,7 @@
 import asyncio
 from datetime import datetime, timezone
 import os
+import uuid
 from typing import Any, Dict
 from pydantic import BaseModel
 from langchain_core.messages import HumanMessage
@@ -40,9 +41,19 @@ def create_human_message_from_raw(raw_message: dict) -> HumanMessage:
     )
 
 
+def generate_message_id() -> str:
+    """
+    Create a message ID like 'msg-1767000000000-4f2a'.
+
+    The chat sorts messages by ID, so the timestamp (ms) must come first.
+    The random suffix keeps messages from the same millisecond from overwriting each other.
+    """
+    return f"msg-{int(datetime.now().timestamp() * 1000)}-{uuid.uuid4().hex[:4]}"
+
+
 def create_raw_message(content: str, type: str, sender_id, timestamp = None) -> Dict[str, Any]:
     return {
-        "id": f"{int(datetime.now().timestamp() * 1000)}-{sender_id}",
+        "id": generate_message_id(),
         "content": content,
         "type": type,
         "senderId": sender_id,
